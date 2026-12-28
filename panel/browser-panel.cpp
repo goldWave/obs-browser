@@ -18,6 +18,7 @@
 #include <obs-module.h>
 #include <util/threading.h>
 #include <util/base.h>
+#include <atomic>
 #include <thread>
 #include <cmath>
 
@@ -36,6 +37,15 @@ std::vector<PopupWhitelistInfo> forced_popups;
 static int zoomLvls[] = {25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400};
 
 namespace {
+class PanelContextHandler final : public CefRequestContextHandler {
+public:
+	std::atomic_bool initialized{false};
+
+	void OnRequestContextInitialized(CefRefPtr<CefRequestContext>) override { initialized = true; }
+
+	IMPLEMENT_REFCOUNTING(PanelContextHandler);
+};
+
 void detachBrowserWindow(CefRefPtr<CefBrowserHost> host)
 {
 #ifdef _WIN32
@@ -118,7 +128,7 @@ struct QCefCookieManagerInternal : QCefCookieManager {
 		settings.persist_user_preferences = 1;
 #endif
 		CefString(&settings.cache_path) = path.Get();
-		rc = CefRequestContext::CreateContext(settings, CefRefPtr<CefRequestContextHandler>());
+		rc = CefRequestContext::CreateContext(settings, new PanelContextHandler());
 		if (rc) {
 			cm = rc->GetCookieManager(nullptr);
 		}
@@ -141,7 +151,7 @@ struct QCefCookieManagerInternal : QCefCookieManager {
 		settings.persist_user_preferences = 1;
 #endif
 		CefString(&settings.cache_path) = storage_path;
-		rc = CefRequestContext::CreateContext(settings, CefRefPtr<CefRequestContextHandler>());
+		rc = CefRequestContext::CreateContext(settings, new PanelContextHandler());
 		if (rc) {
 			cm = rc->GetCookieManager(nullptr);
 		}
@@ -179,11 +189,6 @@ QCefWidgetInternal::QCefWidgetInternal(QWidget *parent, const std::string &url_,
 	setAttribute(Qt::WA_NativeWindow);
 
 	setFocusPolicy(Qt::ClickFocus);
-
-#ifndef __APPLE__
-	window = new QWindow();
-	window->setFlags(Qt::FramelessWindowHint);
-#endif
 }
 
 QCefWidgetInternal::~QCefWidgetInternal()
@@ -193,6 +198,7 @@ QCefWidgetInternal::~QCefWidgetInternal()
 
 void QCefWidgetInternal::closeBrowser()
 {
+	timer.stop();
 	if (!cefBrowser) {
 		return;
 	}
@@ -316,7 +322,18 @@ void QCefWidgetInternal::unsetToplevelXdndProxy()
 
 void QCefWidgetInternal::Init()
 {
+	auto handler = rqc ? rqc->GetHandler() : nullptr;
+	auto *context = dynamic_cast<PanelContextHandler *>(handler.get());
+	if (context && !context->initialized.load()) {
+		return;
+	}
+
 #ifndef __APPLE__
+	if (!window) {
+		window = new QWindow();
+		window->setFlags(Qt::FramelessWindowHint);
+	}
+
 	WId handle = window->winId();
 	QSize size = this->size();
 	size *= devicePixelRatioF();
